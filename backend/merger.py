@@ -2,7 +2,7 @@ import fitz
 import re
 import io
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import List, Dict
 
 ASSEMBLY_ORDER_PATTERN = re.compile(r"\d{5,}-\d{3,}-\d+")
 ARTICLE_PATTERN = re.compile(r"^[A-Za-z0-9_\-]+$")
@@ -79,7 +79,6 @@ def match_tickets(tickets_path: str, assembly_items: List[Dict[str, str]]) -> Li
     """Сопоставляет каждую страницу PDF с этикетками с заказом из листа подбора."""
     doc = fitz.open(tickets_path)
     matches = []
-    unmatched_pages = []
 
     for page_idx in range(len(doc)):
         page = doc.load_page(page_idx)
@@ -104,7 +103,6 @@ def match_tickets(tickets_path: str, assembly_items: List[Dict[str, str]]) -> Li
                 }
             )
         else:
-            unmatched_pages.append(page_idx)
             matches.append(
                 {
                     "page": page_idx,
@@ -149,11 +147,14 @@ def _add_info_to_page(
     name: str,
     order_id: str,
 ) -> None:
-    """Добавляет на страницу этикетки блок с артикулом и названием товара."""
-    # Область в правом нижнем углу, ниже QR-кода и не перекрывающая основные элементы.
-    margin_x = 72
+    """Добавляет на страницу этикетки блок с артикулом и названием товара.
+
+    Блок размещается в правом нижнем углу, в области, свободной от QR-кода,
+    чтобы не мешать сканированию.
+    """
+    margin_x = 110
     end_x = 160
-    top_y = 92
+    top_y = 94
     bottom_y = 110
     width = end_x - margin_x
     height = bottom_y - top_y
