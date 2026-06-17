@@ -141,105 +141,132 @@ def _wrap_text_to_lines(text: str, font: fitz.Font, fontsize: float, max_width: 
     return lines
 
 
-def _add_info_to_page(
-    page: fitz.Page,
-    article: str,
-    name: str,
-    order_id: str,
-) -> None:
-    """Добавляет на страницу этикетки блок с артикулом и названием товара.
+# Размер итоговой этикетки: 120 x 75 мм
+_LABEL_WIDTH_PT = 120 * 72 / 25.4
+_LABEL_HEIGHT_PT = 75 * 72 / 25.4
 
-    Блок размещается в правом нижнем углу, в области, свободной от QR-кода,
-    чтобы не мешать сканированию.
+
+def _fit_text_full(
+    text: str,
+    font: fitz.Font,
+    max_width: float,
+    max_height: float,
+    max_fontsize: int = 16,
+    min_fontsize: int = 7,
+    line_spacing: float = 1.3,
+) -> tuple[int, List[str]]:
+    """Подбирает максимальный размер шрифта и переносит текст в заданную область
+    так, чтобы весь текст поместился полностью без сокращений."""
+    for fs in range(max_fontsize, min_fontsize - 1, -1):
+        line_h = fs * line_spacing
+        wrapped = _wrap_text_to_lines(text, font, fs, max_width)
+        total_h = len(wrapped) * line_h
+        if total_h <= max_height:
+            return fs, wrapped
+    # Если ничего не подошло — возвращаем минимальный шрифт с переносом
+    fs = min_fontsize
+    line_h = fs * line_spacing
+    wrapped = _wrap_text_to_lines(text, font, fs, max_width)
+    return fs, wrapped
+
+
+def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
+    """Основной pipeline: парсит лист подбора, сопоставляет и генерирует PDF
+    с итоговыми этикетками размером 120 x 75 мм.
+
+    Оригинальная этикетка с QR-кодом (58 x 40 мм) вписывается слева без
+    изменения масштаба. Справа добавляется полный артикул и наименование
+    товара, подобранные по размеру области.
     """
-    margin_x = 110
-    end_x = 160
-    top_y = 94
-    bottom_y = 110
-    width = end_x - margin_x
-    height = bottom_y - top_y
 
-    bg_rect = fitz.Rect(margin_x, top_y, end_x, bottom_y)
-    page.draw_rect(bg_rect, color=(1, 1, 1), fill=(1, 1, 1))
-    page.draw_rect(bg_rect, color=(0, 0, 0), fill=None, width=0.5)
+    assembly_items = parse_assembly_list(assembly_path)
+    matches = match_tickets(tickets_path, assembly_items)
+
+    src_doc = fitz.open(tickets_path)
+    out_doc = fitz.open()
 
     font_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
     font_bold_path = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
     font = fitz.Font(fontfile=font_path)
     font_bold = fitz.Font(fontfile=font_bold_path)
 
-    page.insert_font(fontname="liberation", fontfile=font_path)
-    page.insert_font(fontname="liberation_bold", fontfile=font_bold_path)
+    # Отступы внутри большой этикетки
+    margin = 8
 
-    max_fontsize = 7
-    min_fontsize = 4
-    chosen_fs = min_fontsize
-    chosen_lines: List[str] = []
+    for match in matches:
+        if not match["matched"]:
+            continue
 
-    for fs in range(max_fontsize, min_fontsize - 1, -1):
-        line_height = fs + 1
-        article_line = f"Артикул: {article}"
-        name_lines = _wrap_text_to_lines(name, font, fs, width - 4)
-        lines = [article_line] + name_lines[:2]
-        total_h = len(lines) * line_height
-        if total_h <= height - 2:
-            chosen_fs = fs
-            chosen_lines = lines
-            break
+        new_page = out_doc.new_page(width=_LABEL_WIDTH_PT, height=_LABEL_HEIGHT_PT)
+        new_page.insert_font(fontname="liberation", fontfile=font_path)
+        new_page.insert_font(fontname="liberation_bold", fontfile=font_bold_path)
 
-    if not chosen_lines:
-        fs = min_fontsize
-        article_line = f"Артикул: {article}"
-        name_lines = _wrap_text_to_lines(name, font, fs, width - 4)
-        lines = [article_line] + name_lines[:2]
-        chosen_lines = []
-        for line in lines:
-            if font.text_length(line, fontsize=fs) <= width - 4:
-                chosen_lines.append(line)
-            else:
-                lo, hi = 0, len(line)
-                while lo < hi:
-                    mid = (lo + hi + 1) // 2
-                    if font.text_length(line[:mid] + "…", fontsize=fs) <= width - 4:
-                        lo = mid
-                    else:
-                        hi = mid - 1
-                chosen_lines.append(line[:lo] + "…")
-    else:
-        fs = chosen_fs
+        src_page = src_doc.load_page(match["page"])
+        src_rect = src_page.rect
 
-    line_height = fs + 1
-    total_h = len(chosen_lines) * line_height
-    start_y = top_y + (height - total_h) / 2 + fs
+        # Вписываем оригинальную этикетку слева, по вертикали по центру
+        src_h = src_rect.height
+        src_w = src_rect.width
+        target_rect = fitz.Rect(
+            margin,
+            (_LABEL_HEIGHT_PT - src_h) / 2,
+            margin + src_w,
+            (_LABEL_HEIGHT_PT + src_h) / 2,
+        )
+        new_page.show_pdf_page(target_rect, src_doc, match["page"])
 
-    for idx, line in enumerate(chosen_lines):
-        fn = "liberation_bold" if idx == 0 else "liberation"
-        page.insert_text(
-            (margin_x + 2, start_y + idx * line_height),
-            line,
+        # Область для текста справа от этикетки
+        text_x = target_rect.x1 + margin
+        text_w = _LABEL_WIDTH_PT - text_x - margin
+        text_y = margin
+        text_h = _LABEL_HEIGHT_PT - 2 * margin
+
+        article = match["article"]
+        name = match["name"]
+        article_label = f"Артикул: {article}"
+
+        # Подбираем размер шрифта, чтобы артикул и название поместились полностью
+        fs = 8
+        line_h = fs * 1.3
+        name_lines = _wrap_text_to_lines(name, font, fs, text_w)
+        for candidate_fs in range(24, 7, -1):
+            candidate_line_h = candidate_fs * 1.3
+            candidate_name_lines = _wrap_text_to_lines(name, font, candidate_fs, text_w)
+            total_lines = 1 + len(candidate_name_lines)
+            if font_bold.text_length(article_label, candidate_fs) > text_w:
+                continue
+            if total_lines * candidate_line_h <= text_h:
+                fs = candidate_fs
+                line_h = candidate_line_h
+                name_lines = candidate_name_lines
+                break
+
+        current_y = text_y + fs
+
+        # Первая строка — артикул жирным
+        new_page.insert_text(
+            (text_x, current_y),
+            article_label,
             fontsize=fs,
-            fontname=fn,
+            fontname="liberation_bold",
             color=(0, 0, 0),
         )
+        current_y += line_h
 
-
-def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
-    """Основной pipeline: парсит лист подбора, сопоставляет и генерирует PDF."""
-    assembly_items = parse_assembly_list(assembly_path)
-    matches = match_tickets(tickets_path, assembly_items)
-
-    doc = fitz.open(tickets_path)
-    for page_idx, match in enumerate(matches):
-        if match["matched"]:
-            _add_info_to_page(
-                doc.load_page(page_idx),
-                match["article"],
-                match["name"],
-                match["order_id"],
+        # Остальные строки — название товара
+        for line in name_lines:
+            new_page.insert_text(
+                (text_x, current_y),
+                line,
+                fontsize=fs,
+                fontname="liberation",
+                color=(0, 0, 0),
             )
+            current_y += line_h
 
     output = io.BytesIO()
-    doc.save(output)
-    doc.close()
+    out_doc.save(output)
+    out_doc.close()
+    src_doc.close()
     output.seek(0)
     return output
