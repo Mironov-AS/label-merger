@@ -9,6 +9,7 @@ from typing import AsyncGenerator
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from merger import merge_labels, parse_assembly_list
 
@@ -26,27 +27,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(title="Label Merger", lifespan=lifespan)
 
-_default_origins = [
-    "http://localhost:5175",
-    "http://127.0.0.1:5175",
-    "http://0.0.0.0:5175",
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://0.0.0.0:5173",
-]
-_allowed_origins = [
-    origin.strip()
-    for origin in os.getenv("ALLOWED_ORIGINS", ",".join(_default_origins)).split(",")
-    if origin.strip()
-]
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# В production (Docker) фронтенд раздаётся как статика с того же origin,
+# поэтому CORS не нужен. В dev-режиме разрешаем Vite dev-сервер.
+if os.getenv("ENV", "development") == "development":
+    _default_origins = [
+        "http://localhost:5175",
+        "http://127.0.0.1:5175",
+        "http://0.0.0.0:5175",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://0.0.0.0:5173",
+    ]
+    _allowed_origins = [
+        origin.strip()
+        for origin in os.getenv("ALLOWED_ORIGINS", ",".join(_default_origins)).split(",")
+        if origin.strip()
+    ]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_allowed_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 
 def _save_upload(upload: UploadFile, name: str) -> Path:
@@ -101,3 +104,10 @@ async def process_pdfs(
             "Content-Disposition": f"attachment; filename*=UTF-8''{filename}"
         },
     )
+
+
+# В production раздаём собранный фронтенд. В development StaticFiles не мешает,
+# потому что dev-сервер Vite обращается напрямую к своему origin.
+_static_dir = Path(__file__).parent.parent / "frontend" / "dist"
+if _static_dir.exists():
+    app.mount("/", StaticFiles(directory=str(_static_dir), html=True), name="static")

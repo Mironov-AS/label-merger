@@ -1,0 +1,12 @@
+services:
+  label-merger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: label-merger:latest
+    container_name: label-merger
+    ports:
+      - "8080:8080"
+    environment:
+      - ENV=production
+    restart: unless-stopped
