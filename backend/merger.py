@@ -204,16 +204,23 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
         src_page = src_doc.load_page(match["page"])
         src_rect = src_page.rect
 
-        # Вписываем оригинальную этикетку слева, по вертикали по центру
-        src_h = src_rect.height
-        src_w = src_rect.width
+        # Создаём временную страницу, на которой исходная этикетка
+        # повёрнута влево на 90°. После поворота ширина/высота меняются местами.
+        rot_doc = fitz.open()
+        rot_page = rot_doc.new_page(width=src_rect.height, height=src_rect.width)
+        rot_page.show_pdf_page(rot_page.rect, src_doc, match["page"], rotate=90)
+
+        # Вписываем повёрнутую этикетку слева, по вертикали по центру
+        rot_w = src_rect.height
+        rot_h = src_rect.width
         target_rect = fitz.Rect(
             margin,
-            (_LABEL_HEIGHT_PT - src_h) / 2,
-            margin + src_w,
-            (_LABEL_HEIGHT_PT + src_h) / 2,
+            (_LABEL_HEIGHT_PT - rot_h) / 2,
+            margin + rot_w,
+            (_LABEL_HEIGHT_PT + rot_h) / 2,
         )
-        new_page.show_pdf_page(target_rect, src_doc, match["page"])
+        new_page.show_pdf_page(target_rect, rot_doc, 0)
+        rot_doc.close()
 
         # Область для текста справа от этикетки
         text_x = target_rect.x1 + margin
