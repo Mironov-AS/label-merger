@@ -1,0 +1,7 @@
+{
+  "venvPath": "/home/user/label-merger",
+  "venv": "venv",
+  "include": ["backend", "frontend/src"],
+  "exclude": ["venv", "node_modules", "dist"],
+  "pythonVersion": "3.14"
+}

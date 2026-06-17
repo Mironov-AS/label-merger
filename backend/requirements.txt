@@ -1,0 +1,4 @@
+fastapi==0.137.1
+pymupdf==1.27.2.3
+python-multipart==0.0.32
+uvicorn==0.49.0
