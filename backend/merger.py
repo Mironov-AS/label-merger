@@ -174,9 +174,11 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
     """Основной pipeline: парсит лист подбора, сопоставляет и генерирует PDF
     с итоговыми этикетками размером 120 x 75 мм.
 
-    Оригинальная этикетка с QR-кодом (58 x 40 мм) вписывается слева без
-    изменения масштаба. Справа добавляется полный артикул и наименование
-    товара, подобранные по размеру области.
+    Итоговая этикетка разделена вертикальной линией пополам. В левую
+    половину вписана исходная этикетка со штрихкодом/QR-кодом, повёрнутая
+    на 90° влево и масштабированная с сохранением пропорций на всю
+    левую область. В правую половину добавлены горизонтальный артикул
+    и наименование товара, подобранные по размеру области.
     """
 
     assembly_items = parse_assembly_list(assembly_path)
@@ -192,6 +194,10 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
 
     # Отступы внутри большой этикетки
     margin = 8
+    # Толщина разделительной линии (пт)
+    divider_width = 0.75
+    # Разрешение рендера повернутой исходной этикетки (dpi)
+    sticker_dpi = 300
 
     for match in matches:
         if not match["matched"]:
@@ -204,28 +210,52 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
         src_page = src_doc.load_page(match["page"])
         src_rect = src_page.rect
 
-        # Создаём временную страницу, на которой исходная этикетка
-        # повёрнута влево на 90°. После поворота ширина/высота меняются местами.
-        rot_doc = fitz.open()
-        rot_page = rot_doc.new_page(width=src_rect.height, height=src_rect.width)
-        rot_page.show_pdf_page(rot_page.rect, src_doc, match["page"], rotate=90)
+        # Поворачиваем исходную этикетку на 90° влево через /Rotate
+        # и рендерим её в pixmap. В новых версиях PyMuPDF атрибут /Rotate
+        # не учитывается при show_pdf_page(), поэтому используем явный
+        # pixmap-рендер, а затем вставляем результат как изображение.
+        src_page.set_rotation(90)
+        rot_pix = src_page.get_pixmap(dpi=sticker_dpi, alpha=False)
 
-        # Вписываем повёрнутую этикетку слева, по вертикали по центру
+        # Размеры повёрнутой этикетки (для contain-фита)
         rot_w = src_rect.height
         rot_h = src_rect.width
-        target_rect = fitz.Rect(
-            margin,
-            (_LABEL_HEIGHT_PT - rot_h) / 2,
-            margin + rot_w,
-            (_LABEL_HEIGHT_PT + rot_h) / 2,
-        )
-        new_page.show_pdf_page(target_rect, rot_doc, 0)
-        rot_doc.close()
 
-        # Область для текста справа от этикетки
-        text_x = target_rect.x1 + margin
+        # Линия раздела — ровно посередине итоговой этикетки, от края до края.
+        half_x = _LABEL_WIDTH_PT / 2
+        new_page.draw_line(
+            (half_x, 0),
+            (half_x, _LABEL_HEIGHT_PT),
+            color=(0, 0, 0),
+            width=divider_width,
+        )
+
+        # Левая область: вписанная повёрнутая этикетка со штрихкодом
+        left_x0 = margin
+        left_x1 = half_x - margin
+        left_y0 = margin
+        left_y1 = _LABEL_HEIGHT_PT - margin
+        left_w = left_x1 - left_x0
+        left_h = left_y1 - left_y0
+
+        # Масштабируем повёрнутую этикетку так, чтобы она целиком
+        # помещалась в левую область с сохранением пропорций
+        # (contain-режим). Этикетка центрируется внутри области.
+        scale = min(left_w / rot_w, left_h / rot_h)
+        fit_w = rot_w * scale
+        fit_h = rot_h * scale
+        fit_x = left_x0 + (left_w - fit_w) / 2
+        fit_y = left_y0 + (left_h - fit_h) / 2
+        new_page.insert_image(
+            fitz.Rect(fit_x, fit_y, fit_x + fit_w, fit_y + fit_h),
+            pixmap=rot_pix,
+            keep_proportion=False,
+        )
+
+        # Правая область: горизонтальный текст (артикул + наименование)
+        text_x = half_x + margin
+        text_y_top = margin
         text_w = _LABEL_WIDTH_PT - text_x - margin
-        text_y = margin
         text_h = _LABEL_HEIGHT_PT - 2 * margin
 
         article = match["article"]
@@ -248,7 +278,7 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
                 name_lines = candidate_name_lines
                 break
 
-        current_y = text_y + fs
+        current_y = text_y_top + fs
 
         # Первая строка — артикул жирным
         new_page.insert_text(
@@ -260,7 +290,7 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
         )
         current_y += line_h
 
-        # Остальные строки — название товара
+        # Остальные строки — название товара (горизонтальный текст)
         for line in name_lines:
             new_page.insert_text(
                 (text_x, current_y),
