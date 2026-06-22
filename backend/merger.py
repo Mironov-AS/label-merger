@@ -214,7 +214,7 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
         # и рендерим её в pixmap. В новых версиях PyMuPDF атрибут /Rotate
         # не учитывается при show_pdf_page(), поэтому используем явный
         # pixmap-рендер, а затем вставляем результат как изображение.
-        src_page.set_rotation(90)
+        src_page.set_rotation(-90)
         rot_pix = src_page.get_pixmap(dpi=sticker_dpi, alpha=False)
 
         # Размеры повёрнутой этикетки (для contain-фита)
