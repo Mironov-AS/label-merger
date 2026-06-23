@@ -146,28 +146,24 @@ _LABEL_WIDTH_PT = 120 * 72 / 25.4
 _LABEL_HEIGHT_PT = 75 * 72 / 25.4
 
 
-def _fit_text_full(
-    text: str,
-    font: fitz.Font,
-    max_width: float,
-    max_height: float,
-    max_fontsize: int = 16,
-    min_fontsize: int = 7,
-    line_spacing: float = 1.3,
-) -> tuple[int, List[str]]:
-    """Подбирает максимальный размер шрифта и переносит текст в заданную область
-    так, чтобы весь текст поместился полностью без сокращений."""
-    for fs in range(max_fontsize, min_fontsize - 1, -1):
-        line_h = fs * line_spacing
-        wrapped = _wrap_text_to_lines(text, font, fs, max_width)
-        total_h = len(wrapped) * line_h
-        if total_h <= max_height:
-            return fs, wrapped
-    # Если ничего не подошло — возвращаем минимальный шрифт с переносом
-    fs = min_fontsize
-    line_h = fs * line_spacing
-    wrapped = _wrap_text_to_lines(text, font, fs, max_width)
-    return fs, wrapped
+def _detect_ozone_fontsize(page: fitz.Page, default: float = 10.0) -> float:
+    """Определяет размер шрифта текста Ozon/Ozone/Озон на исходной этикетке.
+
+    Берёт максимальный размер среди найденных вхождений, чтобы попасть
+    на логотип, а не на мелкий повторяющийся текст.
+    """
+    candidates: List[float] = []
+    for block in page.get_text("dict").get("blocks", []):
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                text = span.get("text", "")
+                if "ozon" in text.lower() or "озон" in text.lower():
+                    size = span.get("size")
+                    if size:
+                        candidates.append(float(size))
+    if candidates:
+        return max(candidates)
+    return default
 
 
 def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
@@ -209,6 +205,13 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
 
         src_page = src_doc.load_page(match["page"])
         src_rect = src_page.rect
+
+        # Используем размер шрифта логотипа Ozon как единый размер для
+        # артикула и наименования, чтобы шрифт в правом блоке был
+        # одинаковым на всех итоговых этикетках.
+        fs = _detect_ozone_fontsize(src_page, default=10.0)
+        # Ограничиваем разумными пределами, если распознавание дало выброс.
+        fs = max(7.0, min(18.0, fs))
 
         # Поворачиваем исходную этикетку на 90° влево через /Rotate
         # и рендерим её в pixmap. В новых версиях PyMuPDF атрибут /Rotate
@@ -256,41 +259,33 @@ def merge_labels(assembly_path: str, tickets_path: str) -> io.BytesIO:
         text_x = half_x + margin
         text_y_top = margin
         text_w = _LABEL_WIDTH_PT - text_x - margin
-        text_h = _LABEL_HEIGHT_PT - 2 * margin
 
         article = match["article"]
         name = match["name"]
         article_label = f"Артикул: {article}"
 
-        # Подбираем размер шрифта, чтобы артикул и название поместились полностью
-        fs = 8
+        # Размер шрифта уже зафиксирован по логотипу Ozon.
         line_h = fs * 1.3
+
+        # Переносим артикул и название по ширине, но размер шрифта
+        # остаётся неизменным — такой же, как у логотипа Ozon.
+        article_lines = _wrap_text_to_lines(article_label, font_bold, fs, text_w)
         name_lines = _wrap_text_to_lines(name, font, fs, text_w)
-        for candidate_fs in range(24, 7, -1):
-            candidate_line_h = candidate_fs * 1.3
-            candidate_name_lines = _wrap_text_to_lines(name, font, candidate_fs, text_w)
-            total_lines = 1 + len(candidate_name_lines)
-            if font_bold.text_length(article_label, candidate_fs) > text_w:
-                continue
-            if total_lines * candidate_line_h <= text_h:
-                fs = candidate_fs
-                line_h = candidate_line_h
-                name_lines = candidate_name_lines
-                break
 
         current_y = text_y_top + fs
 
-        # Первая строка — артикул жирным
-        new_page.insert_text(
-            (text_x, current_y),
-            article_label,
-            fontsize=fs,
-            fontname="liberation_bold",
-            color=(0, 0, 0),
-        )
-        current_y += line_h
+        # Артикул — жирным
+        for line in article_lines:
+            new_page.insert_text(
+                (text_x, current_y),
+                line,
+                fontsize=fs,
+                fontname="liberation_bold",
+                color=(0, 0, 0),
+            )
+            current_y += line_h
 
-        # Остальные строки — название товара (горизонтальный текст)
+        # Название товара
         for line in name_lines:
             new_page.insert_text(
                 (text_x, current_y),
