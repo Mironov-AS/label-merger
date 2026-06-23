@@ -22,8 +22,12 @@ def parse_assembly_list(pdf_path: str) -> List[Dict[str, str]]:
 
     while i < len(lines):
         line = lines[i]
-        if ASSEMBLY_ORDER_PATTERN.fullmatch(line):
-            order_id = line
+        match = ASSEMBLY_ORDER_PATTERN.search(line)
+        if match:
+            # В строках вида "10 80088573-0133-5" номер позиции и номер
+            # отправления могут идти подряд, поэтому ищем порядковый
+            # номер заказа поиском по подстроке, а не полным совпадением.
+            order_id = match.group(0)
             i += 1
 
             # пропускаем пустые строки / ячейку "Фото"
