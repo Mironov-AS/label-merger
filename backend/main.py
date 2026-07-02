@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from merger import merge_labels, parse_assembly_list
+from backend.merger import merge_labels, parse_assembly_list
 
 UPLOAD_DIR = Path(tempfile.gettempdir()) / "label_merger"
 
